@@ -13,6 +13,18 @@ the versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 **A release is a git tag `X.Y.Z`.** CI builds `X.Y.Z`, `X.Y`, `X` and moves `latest`; the `release` job fails
 without an entry below for the tag.
 
+## [1.2.1] - 2026-12-13
+
+### Security
+
+- Go `1.27.5` (was `1.27.4`). It fixes GO-2026-7037 and GO-2026-7039 in `mime/multipart`, GO-2026-7038 in
+  `encoding/json`, GO-2026-7049 and GO-2026-7051 in `net/http` and GO-2026-7052 in its HTTP/2 implementation, which
+  `govulncheck` reports for the code paths of the gatekeeper
+
+### Changed
+
+- `github.com/coreos/go-oidc/v3` `3.22.0` (was `3.21.0`), `govulncheck` `1.11.0` (was `1.10.0`) in CI
+
 ## [1.2.0] - 2026-11-13
 
 ### Added

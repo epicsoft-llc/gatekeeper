@@ -10,7 +10,7 @@ variables:
 
 test:
   stage: test
-  image: golang:1.27.4
+  image: golang:1.27.5
   variables:
     GOPATH: "$CI_PROJECT_DIR/.go"
     GOFLAGS: "-mod=readonly"
@@ -23,7 +23,7 @@ test:
     - go vet ./...
     - go test -race ./...
     - go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
-    - go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+    - go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 
 #### The NVD data come from a central database of the maintainers; nothing about it is written here, and without the
 #### ESN_DEPCHECK_* variables (protected, so on main only) the job does not run. The database speaks the MySQL protocol,
