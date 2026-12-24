@@ -13,6 +13,14 @@ the versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 **A release is a git tag `X.Y.Z`.** CI builds `X.Y.Z`, `X.Y`, `X` and moves `latest`; the `release` job fails
 without an entry below for the tag.
 
+## [1.3.0] - 2026-12-24
+
+### Changed
+
+- The pages have a new look: the form stands in an open door whose light falls on the floor, in the colours of
+  `branding.colors`, light and dark. The mark of `branding.mark_file` no longer lies behind the page as well
+- The languages and the links below the form are large enough to tap on a phone
+
 ## [1.2.1] - 2026-12-13
 
 ### Security

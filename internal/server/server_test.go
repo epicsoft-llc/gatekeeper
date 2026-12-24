@@ -648,9 +648,6 @@ func TestNeutralBranding(t *testing.T) {
 	if strings.Contains(page.body, "epicsoft") || strings.Contains(page.body, `class="owner"`) || strings.Contains(page.body, "</nav>\n<a") {
 		t.Error("the neutral page carries a brand or an owner")
 	}
-	if strings.Contains(page.body, `class="backdrop"`) {
-		t.Error("the neutral page has a backdrop")
-	}
 	if !strings.Contains(string(h.srv.look.css), "--brand:#04a9f3;") {
 		t.Error("the neutral page lacks the default colours")
 	}
@@ -665,12 +662,12 @@ func TestBrandingOnThePages(t *testing.T) {
     "colors": {"brand": "#8b0000", "brand_strong": "#5a0000", "brand_dark": "#ff8080"}}`)
 	page := h.browser("report.example.com").at("/")
 	page.expect(t, http.StatusUnauthorized, "<title>Members of Example</title>", `viewBox="0 0 20 10"><defs><linearGradient id="gatekeeper-mark-g">`,
-		`fill="url(#gatekeeper-backdrop-g)"`, "</svg>Example</div>", `<a href="https://example.com">Example Ltd</a>`)
+		`fill="url(#gatekeeper-mark-g)"`, "</svg>Example</div>", `<a href="https://example.com">Example Ltd</a>`)
 	if !strings.Contains(page.body, `<svg class="mark" aria-hidden="true" focusable="false" viewBox="0 0 20 10">`) {
 		t.Error("the inline mark keeps its width")
 	}
 	css := string(h.srv.look.css)
-	for _, want := range []string{"--brand:#8b0000;", "--accent:#5a0000;", "--accent:#ff8080;", ".btn--primary{background:var(--brand);color:#ffffff;", "rgb(139 0 0 / 30%)"} {
+	for _, want := range []string{"--brand:#8b0000;", "--accent:#5a0000;", "--accent:#ff8080;", ".btn--primary{background:var(--brand);color:#ffffff}", "rgb(139 0 0 / 42%)"} {
 		if !strings.Contains(css, want) {
 			t.Errorf("the style lacks %q", want)
 		}

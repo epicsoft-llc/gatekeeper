@@ -10,7 +10,6 @@ import (
 	"strings"
 	texttemplate "text/template"
 
-	"gitlab.com/epicsoft-networks/gatekeeper/internal/brand"
 	"gitlab.com/epicsoft-networks/gatekeeper/internal/config"
 	"gitlab.com/epicsoft-networks/gatekeeper/internal/i18n"
 )
@@ -33,23 +32,21 @@ func init() {
 
 // look is the branding as every page needs it, prepared once.
 type look struct {
-	css      template.CSS
-	cssHash  string
-	csp      string
-	favicon  template.URL
-	mark     template.HTML
-	backdrop template.HTML
+	css     template.CSS
+	cssHash string
+	csp     string
+	favicon template.URL
+	mark    template.HTML
 }
 
-// newLook inlines the mark as it came out of brand.ParseMark: written anew from the allowlist, with ids of its own per copy.
-// Only a mark of the configuration lies behind the page as well; the neutral look stays plain.
+// newLook inlines the mark as it came out of brand.ParseMark: written anew from the allowlist, with ids of its own.
 func newLook(b *config.Branding) *look {
 	var css bytes.Buffer
 	if err := styleTemplate.Execute(&css, b.Palette); err != nil {
 		panic(err)
 	}
 	hash := hashOf(css.String())
-	l := &look{
+	return &look{
 		css:     template.CSS(css.String()),
 		cssHash: hash,
 		// The only style on the pages is the one <style> element; its hash keeps 'unsafe-inline' out of the CSP.
@@ -57,10 +54,6 @@ func newLook(b *config.Branding) *look {
 		favicon: template.URL("data:image/svg+xml;base64," + base64.StdEncoding.EncodeToString([]byte(b.Mark.Document()))),
 		mark:    template.HTML(b.Mark.Inline("mark", "gatekeeper-mark-")),
 	}
-	if b.Mark != brand.Default {
-		l.backdrop = template.HTML(b.Mark.Inline("backdrop", "gatekeeper-backdrop-"))
-	}
-	return l
 }
 
 func hashOf(s string) string {
@@ -74,7 +67,6 @@ type view struct {
 	CSS            template.CSS
 	Favicon        template.URL
 	Mark           template.HTML
-	Backdrop       template.HTML
 	Brand          string
 	Owner          string
 	OwnerURL       string
@@ -143,7 +135,6 @@ func (s *Server) view(req *request, lang, title, heading string, here func(strin
 		CSS:            s.look.css,
 		Favicon:        s.look.favicon,
 		Mark:           s.look.mark,
-		Backdrop:       s.look.backdrop,
 		Brand:          b.Name,
 		Owner:          b.Owner,
 		OwnerURL:       b.URL,
