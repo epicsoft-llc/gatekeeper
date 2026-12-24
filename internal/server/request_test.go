@@ -243,7 +243,7 @@ func TestSessionCookieStaysSmall(t *testing.T) {
 	h := newHarness(t)
 	rec := httptest.NewRecorder()
 	req := &request{host: "admin.example.com", site: h.cfg.Hosts["admin.example.com"]}
-	h.srv.writeSession(rec, req, &session{Email: "admin@example.com", Method: "zitadel", Issued: time.Now().Unix(), IDToken: strings.Repeat("x", 5000)})
+	h.srv.writeSession(rec, req, session{Email: "admin@example.com", Method: "zitadel", Issued: time.Now().Unix(), IDToken: strings.Repeat("x", 5000)})
 	cookie := rec.Result().Cookies()[0]
 	if len(cookie.String()) > 4096 {
 		t.Errorf("cookie of %d bytes", len(cookie.String()))
@@ -252,5 +252,18 @@ func TestSessionCookieStaysSmall(t *testing.T) {
 	r.AddCookie(cookie)
 	if sess, ok := h.srv.readSession(r, req); !ok || sess.IDToken != "" || sess.Email != "admin@example.com" {
 		t.Errorf("session %+v %v", sess, ok)
+	}
+
+	h = newHarness(t, withRefresh...)
+	for size, kept := range map[int]bool{200: true, 5000: false} {
+		rec = httptest.NewRecorder()
+		h.srv.writeSession(rec, req, session{Email: "admin@example.com", Method: "zitadel", Issued: h.clock.Unix(), IDToken: strings.Repeat("x", 5000), Refresh: strings.Repeat("r", size)})
+		cookie = rec.Result().Cookies()[0]
+		r = httptest.NewRequest("GET", "/", nil)
+		r.AddCookie(cookie)
+		sess, ok := h.srv.readSession(r, req)
+		if len(cookie.String()) > 4096 || !ok || (sess.Refresh != "") != kept {
+			t.Errorf("refresh token of %d bytes: cookie of %d bytes, kept %v", size, len(cookie.String()), ok && sess.Refresh != "")
+		}
 	}
 }

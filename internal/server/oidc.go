@@ -32,6 +32,8 @@ type provider struct {
 	mu         sync.Mutex
 	oidc       *oidc.Provider
 	endSession string
+	revocation string
+	offline    bool
 	failed     time.Time
 }
 
@@ -53,22 +55,29 @@ func (p *provider) get(ctx context.Context) (*oidc.Provider, error) {
 		return nil, err
 	}
 	var metadata struct {
-		EndSession string `json:"end_session_endpoint"`
+		EndSession string   `json:"end_session_endpoint"`
+		Revocation string   `json:"revocation_endpoint"`
+		Scopes     []string `json:"scopes_supported"`
 	}
 	if err := discovered.Claims(&metadata); err == nil {
-		p.endSession = metadata.EndSession
+		p.endSession, p.revocation = metadata.EndSession, metadata.Revocation
+		p.offline = slices.Contains(metadata.Scopes, oidc.ScopeOfflineAccess)
 	}
 	p.oidc = discovered
 	return discovered, nil
 }
 
 func (p *provider) oauth(discovered *oidc.Provider, host string) *oauth2.Config {
+	scopes := p.cfg.Scopes
+	if p.cfg.Refresh != nil && p.offline && !slices.Contains(scopes, oidc.ScopeOfflineAccess) {
+		scopes = append(slices.Clone(scopes), oidc.ScopeOfflineAccess)
+	}
 	return &oauth2.Config{
 		ClientID:     p.cfg.ClientID,
 		ClientSecret: p.cfg.ClientSecret,
 		Endpoint:     discovered.Endpoint(),
 		RedirectURL:  "https://" + host + prefix + "/callback/" + p.cfg.ID,
-		Scopes:       p.cfg.Scopes,
+		Scopes:       scopes,
 	}
 }
 
@@ -169,11 +178,12 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request) {
 	}
 	s.store(w, flowCookie, s.flows, "oidc", req.host, f, flowLifetime, http.SameSiteLaxMode)
 	s.umami.event(r, req, rd, "gate-"+p.cfg.ID, nil)
-	target := p.oauth(discovered, req.host).AuthCodeURL(f.State,
-		oauth2.S256ChallengeOption(f.Verifier),
-		oidc.Nonce(f.Nonce),
-		oauth2.SetAuthURLParam("ui_locales", lang))
-	http.Redirect(w, r, target, http.StatusFound)
+	options := []oauth2.AuthCodeOption{oauth2.S256ChallengeOption(f.Verifier), oidc.Nonce(f.Nonce), oauth2.SetAuthURLParam("ui_locales", lang)}
+	if p.cfg.Refresh != nil && !p.offline {
+		// Google knows no scope for it.
+		options = append(options, oauth2.AccessTypeOffline)
+	}
+	http.Redirect(w, r, p.oauth(discovered, req.host).AuthCodeURL(f.State, options...), http.StatusFound)
 }
 
 // callback accepts a sign-in only with matching state, nonce and PKCE, a token checked by go-oidc and a verified address.
@@ -209,6 +219,31 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 		s.renderError(w, req, http.StatusBadGateway, rd, lang, s.texts.T(lang, "error_signin"))
 		return
 	}
+	sess := s.sessionOf(p, id)
+	if !s.permitted(req, sess) {
+		s.log.Info("provider sign-in without access", "provider", p.cfg.ID, "host", req.host, "user", id.address)
+		s.renderDenied(w, r, req, nil, id.address, lang)
+		return
+	}
+	if p.cfg.Refresh != nil && sess.Refresh == "" {
+		s.log.Warn("the provider sent no refresh token, the session ends without renewal", "provider", p.cfg.ID, "host", req.host)
+	}
+	s.writeSession(w, req, *sess)
+	s.log.Info("signed in", "host", req.host, "method", p.cfg.ID, "user", id.address)
+	http.Redirect(w, r, rd, http.StatusSeeOther)
+}
+
+var errUnverified = errors.New("the provider has not verified the address")
+
+type identity struct {
+	subject string
+	address string
+	idToken string
+	refresh string
+	groups  []string
+}
+
+func (s *Server) sessionOf(p *provider, id *identity) *session {
 	sess := &session{Email: id.address, Method: p.cfg.ID, Issued: s.now().Unix()}
 	if p.cfg.GroupsClaim != "" {
 		names := s.cfg.GroupNames()
@@ -219,25 +254,13 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 		}
 		slices.Sort(sess.Groups)
 	}
-	if !s.permitted(req, sess) {
-		s.log.Info("provider sign-in without access", "provider", p.cfg.ID, "host", req.host, "user", id.address)
-		s.renderDenied(w, r, req, nil, id.address, lang)
-		return
-	}
 	if p.cfg.Logout != "" {
 		sess.IDToken = id.idToken
 	}
-	s.writeSession(w, req, sess)
-	s.log.Info("signed in", "host", req.host, "method", p.cfg.ID, "user", id.address)
-	http.Redirect(w, r, rd, http.StatusSeeOther)
-}
-
-var errUnverified = errors.New("the provider has not verified the address")
-
-type identity struct {
-	address string
-	idToken string
-	groups  []string
+	if p.cfg.Refresh != nil {
+		sess.Subject, sess.Refresh = id.subject, id.refresh
+	}
+	return sess
 }
 
 func (s *Server) exchange(ctx context.Context, p *provider, host, code string, f *flow) (*identity, error) {
@@ -262,9 +285,17 @@ func (s *Server) exchange(ctx context.Context, p *provider, host, code string, f
 	if !hmac.Equal([]byte(idToken.Nonce), []byte(f.Nonce)) {
 		return nil, errors.New("nonce mismatch")
 	}
+	return s.identify(ctx, p, discovered, token, idToken.Subject, raw, idToken)
+}
+
+// identify reads address and groups from the verified ID token and, where that lacks them, from userinfo. After a
+// renewal there may be no ID token: then userinfo has to belong to the subject that signed in.
+func (s *Server) identify(ctx context.Context, p *provider, discovered *oidc.Provider, token *oauth2.Token, subject, raw string, idToken *oidc.IDToken) (*identity, error) {
 	claims := map[string]json.RawMessage{}
-	if err := idToken.Claims(&claims); err != nil {
-		return nil, err
+	if idToken != nil {
+		if err := idToken.Claims(&claims); err != nil {
+			return nil, err
+		}
 	}
 	_, hasGroups := claims[p.cfg.GroupsClaim]
 	fromToken := claims["email"] != nil && claims["email_verified"] != nil
@@ -273,7 +304,7 @@ func (s *Server) exchange(ctx context.Context, p *provider, host, code string, f
 		if err != nil {
 			return nil, err
 		}
-		if info.Subject != idToken.Subject {
+		if info.Subject != subject {
 			return nil, errors.New("userinfo belongs to another subject")
 		}
 		more := map[string]json.RawMessage{}
@@ -298,7 +329,7 @@ func (s *Server) exchange(ctx context.Context, p *provider, host, code string, f
 	if !ok {
 		return nil, errors.New("the provider sent no usable address")
 	}
-	id := &identity{address: address, idToken: raw}
+	id := &identity{subject: subject, address: address, idToken: raw, refresh: token.RefreshToken}
 	if p.cfg.GroupsClaim != "" {
 		id.groups = groupsOf(claims[p.cfg.GroupsClaim])
 	}

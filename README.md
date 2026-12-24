@@ -27,6 +27,7 @@ A sign-in gate for websites behind a reverse proxy. Visitors sign in with a one-
 - Optional **ALTCHA** proof of work before the code by email, checked at the [ALTCHA service](https://gitlab.com/epicsoft-networks/altcha): a bot never sees the address field
 - Optional **bounce handling**: no code mail for 48 hours to an address whose code mail bounced
 - **IP lists**: addresses and networks let in without signing in, or kept out — IPv4 and IPv6
+- **Stay signed in:** with `refresh` a provider sign-in lasts as long as it is used - renewed by refresh token, with the groups the provider names today
 - Access is checked on every request against the current configuration — removing an address or a sign-in method locks out at once
 - No database and no volume: sessions are encrypted cookies, pending codes and rate limits live in memory, users and groups come from the configuration
 - Optional counting of the sign-in page and its steps in [Umami](https://umami.is), respecting Do Not Track and GPC per host
@@ -102,9 +103,10 @@ A JSON file; an unknown key stops the start. A complete example: [`examples/conf
 | `groups` | — | group name → list of addresses, lower case, or whole domains as `@example.com` (exactly that domain, not its subdomains; local parts of letters, digits, `.`, `_`, `+`, `-` only). They decide for the code by email and for providers without `groups_claim` |
 | `hosts` | — | host name → `login` (methods in the order of the page: `email` or provider ids), `allow` (group names), optional `session`, `ip_allow` and `ip_deny`. The entry `*` applies to every host without one; without it an unknown host is refused |
 | `ip_allow` / `ip_deny` | — | addresses and networks, IPv4 and IPv6 (`203.0.113.7`, `2001:db8::/48`), for every host or in a host entry. `ip_allow` lets a client in without signing in and without `X-Gatekeeper-User`; `ip_deny` gives it `403` on every path, sign-in and code mail included, and wins. `/0` is refused in `ip_allow`; without a client address from the proxy neither list applies |
-| `providers[]` | — | `id`, `name` (on the button), `icon` (`zitadel` or empty), `issuer` (https), `client_id`, `client_secret_file` (empty for a public client with PKCE), `scopes` (default `openid email profile`), `logout`, `groups_claim` |
+| `providers[]` | — | `id`, `name` (on the button), `icon` (`zitadel` or empty), `issuer` (https), `client_id`, `client_secret_file` (empty for a public client with PKCE), `scopes` (default `openid email profile`), `logout`, `groups_claim`, `refresh` |
 | `providers[].groups_claim` | empty | claim with the groups of the account at the provider — a list of names, one name, or an object keyed by name (the role claims of Zitadel). With it, the provider's groups decide against the host's `allow`, not the addresses in `groups`, and `allow` may name groups that only the provider knows |
 | `providers[].logout` | empty | `backend` ends the provider session with a server-side call, `browser` sends the visitor to the provider's end-session page, empty ends only the gatekeeper session |
+| `providers[].refresh` | — | `{}` or `{after, session}` keeps a session in use alive, see [Staying signed in](#staying-signed-in): older than `after` (`1h`, `5m` to `24h`) it is renewed with the provider's refresh token, and it ends `session` (`336h`) after the last renewal |
 | `mail` | — | required as soon as a host offers `email` |
 | `mail.host` / `port` / `tls` | — / `587` / `starttls` | `starttls`, `tls` (implicit) or `none`; with a user name only `starttls` or `tls` |
 | `mail.server_name` | `mail.host` | name the server certificate must carry |
@@ -129,16 +131,7 @@ Whatever is in `trusted_proxies` can choose the host and the client address of a
 
 ### Branding
 
-Without `branding` the pages and the mail carry a neutral look: the name "Gatekeeper", a shield on a blue square, no footer line. A mark of `mark_file` also lies large and faint behind the page.
-
-| Key | Default | Meaning |
-|---|---|---|
-| `name` | `Gatekeeper` | next to the mark, in the mail and in the page titles - at most 40 bytes |
-| `owner` / `url` | — | the footer line of pages and mail; `url` (http or https) makes it a link and needs `owner` |
-| `mark_file` | the shield | an SVG of at most 32 KiB, inlined into every page and used as favicon. Only paths, basic shapes, groups, gradients and clip paths with their presentation attributes pass; anything else - script, `style`, event handlers, links, images, text, external references - stops the start. A pointer is only `url(#id)` to an element of the file. The mark is written out anew, never passed on as it came |
-| `logo_file` | the shield as PNG | the image of the code mail: a PNG of at most 64 KiB, 16 to 1024 pixels, shown 42 pixels high |
-| `colors` | `#04a9f3`, `#0270a8`, `#6fd0fb` | `brand` (buttons, focus), `brand_strong` (accents on light), `brand_dark` (accents in dark mode), each `#rrggbb`; the text on a button is ink or white, whichever reads better. The default mark keeps its blue |
-| `texts_file` | — | JSON like [`texts.json`](https://gitlab.com/epicsoft-networks/gatekeeper/-/blob/main/internal/i18n/texts.json): per language the texts to replace, see [`examples/texts.json`](https://gitlab.com/epicsoft-networks/gatekeeper/-/blob/main/examples/texts.json). Only keys that exist and the placeholders of the original; an unknown key stops the start |
+Without `branding` the pages and the mail carry a neutral look: the name "Gatekeeper" and a shield on a blue square, no footer line. Name, owner, link, mark, mail logo, colours and texts are described in [docs/branding.md](https://gitlab.com/epicsoft-networks/gatekeeper/-/blob/main/docs/branding.md).
 
 ### ALTCHA
 
@@ -151,16 +144,15 @@ With `altcha` the code by email starts with the [ALTCHA](https://altcha.org) wid
 
 ### Bounces
 
-With `mail.bounces` every code mail goes out with an envelope sender of its own, `<local>+b-<token>@<domain>` of `mail.from`; the `From` stays `mail.from`.
-
-- **Only real bounces count:** a delivery status notification (RFC 3464) that comes back to such an address with a token gatekeeper knows, names the address that token went to and reports a failure (`5.x.x`, or `4.x.x` with action `failed`). A forged bounce naming someone else's address does nothing.
-- gatekeeper reads the inbox of the submission account over IMAP every `poll`, deletes the mails to its `+b-` addresses and leaves other mail alone - unless `delete_others`.
-- A bounced address gets no mail for `suppress`; a code request for it gets the same answer as always, the log says `code mail suppressed`. Tokens wait seven days in memory; a restart forgets them.
-- **The mail server** must let the account send with the `+` form of its address and deliver plus addresses into its mailbox - a refused envelope sender stops every code mail.
+With `mail.bounces` every code mail goes out with an envelope sender of its own, `<local>+b-<token>@<domain>`. gatekeeper reads the bounces from the mailbox of the submission account, and a bounced address gets no mail for `suppress`. What counts as a bounce and what the mail server must allow: [docs/bounces.md](https://gitlab.com/epicsoft-networks/gatekeeper/-/blob/main/docs/bounces.md).
 
 ### Provider registration
 
-Register one confidential (or PKCE-only) web application per provider with the redirect URI `https://<host>/_gatekeeper/callback/<id>` for **every** protected host. With `logout: browser` also add `https://<host>/` as post-logout redirect URI. The provider has to deliver `email` and `email_verified`, in the ID token or through userinfo — and, with `groups_claim`, the groups. In Zitadel these are the roles of the project: either the project setting "assert roles on authentication" (`urn:zitadel:iam:org:project:roles`) or an action that writes a flat list such as `gatekeeper:roles`. Name the roles like the groups in `allow`. Roles changed at the provider take effect with the next sign-in.
+Register one confidential (or PKCE-only) web application per provider with the redirect URI `https://<host>/_gatekeeper/callback/<id>` for **every** protected host. With `logout: browser` also add `https://<host>/` as post-logout redirect URI. The provider has to deliver `email` and `email_verified`, in the ID token or through userinfo — and, with `groups_claim`, the groups. In Zitadel these are the roles of the project: either the project setting "assert roles on authentication" (`urn:zitadel:iam:org:project:roles`) or an action that writes a flat list such as `gatekeeper:roles`. Name the roles like the groups in `allow`. Roles changed at the provider take effect with the next sign-in, with `refresh` at the next renewal.
+
+### Staying signed in
+
+Without `refresh` a session ends `session` after the sign-in, however much it is used. With it the first request after `after` asks the provider for new tokens and the session starts afresh, with the groups of today; a refusal ends it at once. The client needs the refresh token grant at the provider, and the proxy has to pass the new cookie on (the `$gatekeeper_cookie` lines in nginx, `addAuthCookiesToResponse` in Traefik). Details: [docs/staying-signed-in.md](https://gitlab.com/epicsoft-networks/gatekeeper/-/blob/main/docs/staying-signed-in.md).
 
 ## nginx
 
@@ -170,6 +162,7 @@ server {
     server_name report.example.com;
     resolver 127.0.0.11 valid=30s ipv6=off;
     set $gatekeeper gatekeeper:8080;
+    add_header Set-Cookie $gatekeeper_cookie always;
 
     location = /_gatekeeper/auth {
         internal;
@@ -192,6 +185,7 @@ server {
 
     location / {
         auth_request /_gatekeeper/auth;
+        auth_request_set $gatekeeper_cookie $upstream_http_set_cookie;
         error_page 401 = /_gatekeeper/sign_in;
         error_page 403 = /_gatekeeper/denied;
         expires -1;
@@ -200,7 +194,7 @@ server {
 }
 ```
 
-`X-Forwarded-Uri $request_uri` is required: after `error_page` nginx no longer knows the query, the gatekeeper takes the way back from this header. `expires -1` makes the browser ask again after signing out. The client address is the `X-Real-Ip` of a Traefik in front, passed on by nginx.
+`X-Forwarded-Uri $request_uri` is required: after `error_page` nginx no longer knows the query, the gatekeeper takes the way back from this header. `expires -1` makes the browser ask again after signing out. The two lines with `$gatekeeper_cookie` are for `refresh`; a location with an `add_header` of its own needs that one again. The client address is the `X-Real-Ip` of a Traefik in front, passed on by nginx.
 
 ## Traefik
 
@@ -212,6 +206,7 @@ services:
       - traefik.http.routers.app.middlewares=gatekeeper@docker
       - traefik.http.middlewares.gatekeeper.forwardauth.address=http://gatekeeper:8080/_gatekeeper/forward_auth
       - traefik.http.middlewares.gatekeeper.forwardauth.authResponseHeaders=X-Gatekeeper-User
+      - traefik.http.middlewares.gatekeeper.forwardauth.addAuthCookiesToResponse=__Host-gatekeeper
   gatekeeper:
     labels:
       - traefik.enable=true
@@ -255,7 +250,7 @@ Decided on purpose:
 
 - **A code is as safe as the mailbox.** Whoever reads the mail of an address with access can sign in for it.
 - **Foreign code requests can lock out an address for a while:** the per-address limit counts every request for it, whoever makes it - otherwise a flood could mail one inbox without end.
-- **Sessions live only in the cookie.** Signing out removes the cookies of this browser; a copied session cookie stays valid until `session` ends. Removing the address or the method in the configuration ends it at once.
+- **Sessions live only in the cookie.** Signing out removes the cookies of this browser; a copied session cookie stays valid until `session` ends. Removing the address or the method in the configuration ends it at once. With `refresh` signing out also revokes the refresh token at the provider, and a copied cookie works for an hour after the original was renewed.
 - **`groups_claim` trusts the provider's group names** - use it only with a provider whose groups the users cannot create or join themselves.
 - **`X-Gatekeeper-User` carries the address only**, not the provider.
 - **Umami counts only when configured**, and on the hosts in `respect_opt_out` not for Do Not Track and GPC.
@@ -264,8 +259,8 @@ Decided on purpose:
 
 | | Content | Kept |
 |---|---|---|
-| Browser | session cookie (address, method, time of sign-in, the provider's ID token for the logout), cookies for a pending code, a provider sign-in, a solved ALTCHA and the CSRF token | session until `session` ends or sign-out, the others minutes to a day |
-| Memory | pending codes and their link tokens as HMAC with address and host, rate limit counters, spent ALTCHA tickets; with `mail.bounces` the token of every code mail with its address and the addresses that bounced | until expiry; tokens seven days, bounced addresses `suppress` |
+| Browser | session cookie (address, method, time of sign-in, the provider's ID token for the logout, with `refresh` its refresh token), cookies for a pending code, a provider sign-in, a solved ALTCHA and the CSRF token | session until `session` ends or sign-out, the others minutes to a day |
+| Memory | pending codes and their link tokens as HMAC with address and host, rate limit counters, spent ALTCHA tickets; with `refresh` the renewed sessions, for requests with the cookie before; with `mail.bounces` the token of every code mail with its address and the addresses that bounced | until expiry; renewed sessions an hour, tokens seven days, bounced addresses `suppress` |
 | Mail | the code, sent to the address with access | not stored by the service |
 | Umami (optional) | sign-in page view and steps with host, path, referrer, browser language, client address and user agent | as kept by Umami |
 | Log | sign-ins and sign-outs with host, method and address; provider sign-ins without access with the address the provider verified; code requests with host (the address only if it has access); used-up codes, rate limits, mail, provider and ALTCHA errors; bounced and suppressed code mails with the address | as long as the container log is kept |

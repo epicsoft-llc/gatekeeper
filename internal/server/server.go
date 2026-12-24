@@ -47,6 +47,7 @@ type Server struct {
 	domains   *limit.Limiter
 	attempts  *limit.Limiter
 	providers map[string]*provider
+	renewals  *renewalStore
 	umami     *umami
 	altcha    *altcha
 	ticketBox *seal.Box
@@ -69,6 +70,7 @@ func New(cfg *config.Config, opts Options) *Server {
 		flows:     seal.New(cfg.Secret, "oidc"),
 		csrfKey:   seal.Key(cfg.Secret, "csrf"),
 		providers: map[string]*provider{},
+		renewals:  newRenewalStore(2_000),
 		origins:   http.NewCrossOriginProtection(),
 	}
 	if s.log == nil {
@@ -145,6 +147,7 @@ func (s *Server) Janitor(ctx context.Context) {
 			return
 		case <-ticker.C:
 			now := s.now()
+			s.renewals.sweep(now)
 			if s.codes != nil {
 				s.codes.sweep(now)
 				for _, l := range []*limit.Limiter{s.requests, s.networks, s.addresses, s.total, s.domains, s.attempts} {

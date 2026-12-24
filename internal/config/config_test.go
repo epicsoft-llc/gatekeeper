@@ -504,3 +504,29 @@ func TestBounces(t *testing.T) {
 		t.Errorf("35 characters: %v", err)
 	}
 }
+
+func TestRefresh(t *testing.T) {
+	const logout, wide = `"logout": "backend"`, `"allow": ["all"], "session": "1h"`
+	with := func(refresh string) string { return logout + `, "refresh": ` + refresh }
+	cfg, err := load(t, logout, with(`{}`), wide, `"allow": ["all"], "session": "2h"`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := cfg.Providers[0].Refresh; r.After.D() != time.Hour || r.Session.D() != 14*24*time.Hour {
+		t.Errorf("defaults %+v", r)
+	}
+	if cfg, err = load(t); err != nil || cfg.Providers[0].Refresh != nil {
+		t.Errorf("refresh without the setting: %v", err)
+	}
+	for refresh, want := range map[string]string{
+		`{"after": "1m"}`:                    "providers.zitadel.refresh.after must lie between",
+		`{"after": "25h"}`:                   "providers.zitadel.refresh.after must lie between",
+		`{"session": "721h"}`:                "providers.zitadel.refresh.session must lie between",
+		`{"after": "10m", "session": "10m"}`: "refresh.session must be longer than refresh.after",
+		`{"after": "1h"}`:                    "hosts.*.session must be longer than providers.zitadel.refresh.after",
+	} {
+		if _, err := load(t, logout, with(refresh)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v", refresh, err)
+		}
+	}
+}

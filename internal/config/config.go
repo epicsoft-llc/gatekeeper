@@ -116,9 +116,17 @@ type Provider struct {
 	Scopes           []string `json:"scopes"`
 	Logout           string   `json:"logout"`
 	// With a groups claim the provider's groups decide, not the addresses in groups.
-	GroupsClaim string `json:"groups_claim"`
+	GroupsClaim string   `json:"groups_claim"`
+	Refresh     *Refresh `json:"refresh"`
 
 	ClientSecret string `json:"-"`
+}
+
+// Refresh keeps a session in use alive: once older than After it is renewed with the refresh token of the provider,
+// and it ends Session after the last renewal.
+type Refresh struct {
+	After   Duration `json:"after"`
+	Session Duration `json:"session"`
 }
 
 type Umami struct {
@@ -273,6 +281,14 @@ func (c *Config) defaults() {
 		if len(c.Providers[i].Scopes) == 0 {
 			c.Providers[i].Scopes = []string{"openid", "email", "profile"}
 		}
+		if r := c.Providers[i].Refresh; r != nil {
+			if r.After == 0 {
+				r.After = Duration(time.Hour)
+			}
+			if r.Session == 0 {
+				r.Session = Duration(14 * 24 * time.Hour)
+			}
+		}
 	}
 	b := &c.Branding
 	if b.Name == "" {
@@ -421,6 +437,11 @@ func (c *Config) check() error {
 		}
 		if host.Session != 0 {
 			checkSession(&p, "hosts."+name+".session", host.Session)
+			for _, method := range host.Login {
+				if prov, ok := c.Provider(method); ok && prov.Refresh != nil && prov.Refresh.After >= host.Session {
+					p.add("hosts.%s.session must be longer than providers.%s.refresh.after", name, method)
+				}
+			}
 		}
 		host.allowNets = networks(&p, "hosts."+name+".ip_allow", host.IPAllow, true)
 		host.denyNets = networks(&p, "hosts."+name+".ip_deny", host.IPDeny, false)
@@ -488,6 +509,15 @@ func (c *Config) checkProvider(p *problems, prov *Provider, seen map[string]bool
 	}
 	if hasControl(prov.GroupsClaim) || len(prov.GroupsClaim) > 100 {
 		p.add("providers.%s: groups_claim must be printable and at most 100 bytes", prov.ID)
+	}
+	if r := prov.Refresh; r != nil {
+		if r.After.D() < 5*time.Minute || r.After.D() > 24*time.Hour {
+			p.add("providers.%s.refresh.after must lie between 5m and 24h", prov.ID)
+		}
+		checkSession(p, "providers."+prov.ID+".refresh.session", r.Session)
+		if r.After >= r.Session {
+			p.add("providers.%s.refresh.session must be longer than refresh.after", prov.ID)
+		}
 	}
 }
 

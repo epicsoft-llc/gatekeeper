@@ -21,7 +21,7 @@ func (s *Server) auth(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}
-	sess, ok := s.readSession(r, req)
+	sess, ok := s.currentSession(w, r, req)
 	switch {
 	case ok && s.permitted(req, sess):
 		w.Header().Set("X-Gatekeeper-User", sess.Email)
@@ -42,7 +42,7 @@ func (s *Server) forwardAuth(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unknown host", http.StatusForbidden)
 		return
 	}
-	sess, ok := s.readSession(r, req)
+	sess, ok := s.currentSession(w, r, req)
 	switch {
 	case ok && s.permitted(req, sess):
 		w.Header().Set("X-Gatekeeper-User", sess.Email)
@@ -297,7 +297,7 @@ func (s *Server) follow(w http.ResponseWriter, r *http.Request, req *request, rd
 	switch {
 	case result == accepted && s.cfg.Allowed(req.site, address):
 		clearCookie(w, pendingCookie)
-		s.writeSession(w, req, &session{Email: address, Method: config.EmailMethod, Issued: now.Unix()})
+		s.writeSession(w, req, session{Email: address, Method: config.EmailMethod, Issued: now.Unix()})
 		s.log.Info("signed in", "host", req.host, "method", config.EmailMethod, "user", address, "by", "link")
 		s.umami.event(r, req, rd, "gate-email-callback", nil)
 		http.Redirect(w, r, rd, http.StatusSeeOther)
@@ -356,7 +356,7 @@ func (s *Server) code(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case result == accepted && s.cfg.Allowed(req.site, address):
 		clearCookie(w, pendingCookie)
-		s.writeSession(w, req, &session{Email: address, Method: config.EmailMethod, Issued: now.Unix()})
+		s.writeSession(w, req, session{Email: address, Method: config.EmailMethod, Issued: now.Unix()})
 		s.log.Info("signed in", "host", req.host, "method", config.EmailMethod, "user", address)
 		s.umami.event(r, req, rd, "gate-email-callback", nil)
 		http.Redirect(w, r, rd, http.StatusSeeOther)
@@ -424,6 +424,7 @@ func (s *Server) signOut(w http.ResponseWriter, r *http.Request) {
 	if signedIn {
 		s.log.Info("signed out", "host", req.host, "user", sess.Email)
 		if p, ok := s.providers[sess.Method]; ok {
+			p.revoke(r.Context(), sess.Refresh, s.log)
 			target = p.logout(r.Context(), req.host, sess.IDToken, s.log)
 		}
 	}

@@ -108,6 +108,7 @@ func newHarness(t *testing.T, replace ...string) *harness {
 	t.Helper()
 	h := &harness{t: t, dir: t.TempDir(), mailer: &fakeMailer{}, clock: time.Now(), logs: &safeBuffer{}}
 	h.idp = newFakeIDP(t)
+	h.idp.now = func() time.Time { return h.clock }
 	write(t, h.dir, "secret", strings.Repeat("s", 48))
 	write(t, h.dir, "client", "client-secret")
 	h.load(replace...)
@@ -288,11 +289,20 @@ type fakeIDP struct {
 	tamper   func(claims map[string]any)
 	userinfo map[string]any
 	last     map[string]any
+
+	now       func() time.Time
+	offline   bool
+	refreshes map[string]grant
+	asked     int
+	revoked   []string
+	answer    func(w http.ResponseWriter, claims map[string]any) bool
+	keepToken bool
 }
 
 type grant struct {
 	nonce, challenge, redirect string
 	claims                     map[string]any
+	offline                    bool
 }
 
 func newFakeIDP(t *testing.T) *fakeIDP {
@@ -300,11 +310,16 @@ func newFakeIDP(t *testing.T) *fakeIDP {
 	if err != nil {
 		t.Fatal(err)
 	}
-	idp := &fakeIDP{key: key, grants: map[string]grant{}}
+	idp := &fakeIDP{key: key, grants: map[string]grant{}, refreshes: map[string]grant{}, offline: true}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, r *http.Request) {
 		base := idp.server.URL
+		scopes := []string{"openid", "email", "profile"}
+		if idp.offline {
+			scopes = append(scopes, "offline_access")
+		}
 		json.NewEncoder(w).Encode(map[string]any{
+			"scopes_supported": scopes, "revocation_endpoint": base + "/revoke",
 			"issuer": base, "authorization_endpoint": base + "/authorize", "token_endpoint": base + "/token",
 			"jwks_uri": base + "/keys", "userinfo_endpoint": base + "/userinfo", "end_session_endpoint": base + "/logout",
 			"id_token_signing_alg_values_supported": []string{"RS256"},
@@ -327,6 +342,15 @@ func newFakeIDP(t *testing.T) *fakeIDP {
 		}
 		json.NewEncoder(w).Encode(info)
 	})
+	mux.HandleFunc("/revoke", func(w http.ResponseWriter, r *http.Request) {
+		user, password, _ := r.BasicAuth()
+		idp.mu.Lock()
+		defer idp.mu.Unlock()
+		if user == "gatekeeper" && password == "client-secret" {
+			delete(idp.refreshes, r.PostFormValue("token"))
+			idp.revoked = append(idp.revoked, r.PostFormValue("token"))
+		}
+	})
 	mux.HandleFunc("/logout", func(w http.ResponseWriter, r *http.Request) {
 		idp.mu.Lock()
 		idp.logouts = append(idp.logouts, r.URL.Query().Get("id_token_hint"))
@@ -346,13 +370,18 @@ func (idp *fakeIDP) authorize(t *testing.T, location *url.URL, claims map[string
 	}
 	code = rand.Text()
 	idp.mu.Lock()
-	idp.grants[code] = grant{nonce: q.Get("nonce"), challenge: q.Get("code_challenge"), redirect: q.Get("redirect_uri"), claims: claims}
+	offline := strings.Contains(q.Get("scope"), "offline_access") || q.Get("access_type") == "offline"
+	idp.grants[code] = grant{nonce: q.Get("nonce"), challenge: q.Get("code_challenge"), redirect: q.Get("redirect_uri"), claims: claims, offline: offline}
 	idp.mu.Unlock()
 	return code, q.Get("state")
 }
 
 func (idp *fakeIDP) token(w http.ResponseWriter, r *http.Request) {
 	r.ParseForm()
+	if r.PostForm.Get("grant_type") == "refresh_token" {
+		idp.renew(w, r)
+		return
+	}
 	idp.mu.Lock()
 	g, ok := idp.grants[r.PostForm.Get("code")]
 	delete(idp.grants, r.PostForm.Get("code"))
@@ -369,7 +398,7 @@ func (idp *fakeIDP) token(w http.ResponseWriter, r *http.Request) {
 	}
 	claims := map[string]any{
 		"iss": idp.server.URL, "sub": "user-1", "aud": "gatekeeper", "nonce": g.nonce,
-		"iat": time.Now().Unix(), "exp": time.Now().Add(time.Hour).Unix(),
+		"iat": idp.now().Unix(), "exp": idp.now().Add(time.Hour).Unix(),
 	}
 	for name, value := range g.claims {
 		claims[name] = value
@@ -380,6 +409,63 @@ func (idp *fakeIDP) token(w http.ResponseWriter, r *http.Request) {
 	idp.mu.Lock()
 	idp.last = claims
 	idp.mu.Unlock()
+	answer := map[string]any{"access_token": "access-token", "token_type": "Bearer", "expires_in": 3600, "id_token": idp.sign(claims)}
+	if g.offline {
+		answer["refresh_token"] = idp.refreshToken(g)
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(answer)
+}
+
+func (idp *fakeIDP) refreshToken(g grant) string {
+	idp.mu.Lock()
+	defer idp.mu.Unlock()
+	token := rand.Text()
+	idp.refreshes[token] = g
+	return token
+}
+
+// renew replaces the refresh token with every use and answers a dead one like Zitadel.
+func (idp *fakeIDP) renew(w http.ResponseWriter, r *http.Request) {
+	token := r.PostForm.Get("refresh_token")
+	idp.mu.Lock()
+	idp.asked++
+	g, ok := idp.refreshes[token]
+	if !idp.keepToken {
+		delete(idp.refreshes, token)
+	}
+	answer := idp.answer
+	idp.mu.Unlock()
+	claims := map[string]any{
+		"iss": idp.server.URL, "sub": "user-1", "aud": "gatekeeper",
+		"iat": idp.now().Unix(), "exp": idp.now().Add(time.Hour).Unix(),
+	}
+	for name, value := range g.claims {
+		claims[name] = value
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if answer != nil && answer(w, claims) {
+		idp.mu.Lock()
+		idp.refreshes[token] = g
+		idp.mu.Unlock()
+		return
+	}
+	if user, password, _ := r.BasicAuth(); !ok || user != "gatekeeper" || password != "client-secret" {
+		w.WriteHeader(http.StatusBadRequest)
+		w.Write([]byte(`{"error":"invalid_request","error_description":"Errors.OIDCSession.RefreshTokenInvalid"}`))
+		return
+	}
+	fresh := map[string]any{"access_token": "access-token", "token_type": "Bearer", "expires_in": 3600}
+	if claims["no_id_token"] == nil {
+		fresh["id_token"] = idp.sign(claims)
+	}
+	if !idp.keepToken {
+		fresh["refresh_token"] = idp.refreshToken(g)
+	}
+	json.NewEncoder(w).Encode(fresh)
+}
+
+func (idp *fakeIDP) sign(claims map[string]any) string {
 	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.RS256, Key: jose.JSONWebKey{Key: idp.key, KeyID: "test", Algorithm: "RS256"}}, (&jose.SignerOptions{}).WithType("JWT"))
 	if err != nil {
 		panic(err)
@@ -390,8 +476,7 @@ func (idp *fakeIDP) token(w http.ResponseWriter, r *http.Request) {
 		panic(err)
 	}
 	raw, _ := signed.CompactSerialize()
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]any{"access_token": "access-token", "token_type": "Bearer", "expires_in": 3600, "id_token": raw})
+	return raw
 }
 
 func (idp *fakeIDP) logoutHints() []string {

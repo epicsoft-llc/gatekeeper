@@ -31,7 +31,8 @@
       "client_id": "123456789",
       "client_secret_file": "/run/secrets/gatekeeper_zitadel_secret",
       "logout": "backend",
-      "groups_claim": "gatekeeper:roles"
+      "groups_claim": "gatekeeper:roles",
+      "refresh": {"after": "1h", "session": "336h"}
     }
   ],
   "groups": {

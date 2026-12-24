@@ -57,11 +57,12 @@ internal/mail/      code mail (text + HTML + inline logo), SMTP client, backgrou
                     templates/
 internal/server/    HTTP: request.go (host, client, return path), networks.go (ip_allow, ip_deny), cookies.go (session, pending, flow, CSRF),
                     codes.go (pending codes, link tokens), handlers.go (auth, pages, email, code and link, sign-out),
-                    oidc.go (providers), altcha.go (the ALTCHA step and its ticket), pages.go + templates/ (layout,
+                    oidc.go (providers), renew.go (renewal by refresh token, its store), altcha.go (the ALTCHA step and its ticket), pages.go + templates/ (layout,
                     pages, style.css as a template of the colours), umami.go
 examples/           config.json and texts.json - loaded by a test, so they never drift from the code
 scripts/            publish.sh (build, smoke test, push) and smoke.sh, run by the image jobs
-docs/               screenshots/ of the README - take them anew when the pages change
+docs/               screenshots/ of the README - take them anew when the pages change;
+                    branding.md, bounces.md, staying-signed-in.md - what would push the README over its limit
 ```
 
 ### Invariants — keep them when changing code
@@ -98,6 +99,12 @@ docs/               screenshots/ of the README - take them anew when the pages c
 - **Providers:** state, nonce and PKCE are checked; the ID token only through go-oidc's verifier; `email_verified`
   must be true; userinfo must belong to the same subject. Groups only with `groups_claim`, read from the verified
   ID token or that userinfo; the session keeps only groups some host allows.
+- **A renewal asks the provider once** (`renewalStore`): Zitadel replaces the refresh token with every use, while a page
+  sends many requests with the same cookie. The store keeps the answer for `renewGrace`, for them and for a cookie that
+  got lost - not longer, a copied cookie ends with it. Only an answer that rules the token out ends the session
+  (`rulesOut`; Zitadel says `invalid_request`, not `invalid_grant`); a provider in trouble leaves it to its own end. An
+  answer that fails the checks after the token was spent counts as a refusal. `/auth` sets at most one cookie: nginx
+  joins several into one line.
 - **Return paths go through `safeReturn`** — only a path on the same host. Redirect targets are relative.
 - **Forwarded headers only from `trusted_proxies`**, and only as the nearest proxy wrote them: the last entry of the
   last line. A configured `Host` with another `X-Forwarded-Host` is refused. The client address for rate limits is

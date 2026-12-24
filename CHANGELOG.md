@@ -13,6 +13,16 @@ the versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 **A release is a git tag `X.Y.Z`.** CI builds `X.Y.Z`, `X.Y`, `X` and moves `latest`; the `release` job fails
 without an entry below for the tag.
 
+## [1.4.0] - 2026-12-24
+
+### Added
+
+- `providers[].refresh`: a session in use no longer ends after a fixed time. Once it is older than `after` (`1h`), it is
+  renewed with the refresh token of the provider and lasts `session` (`336h`) from then on. The renewal takes the groups
+  the provider names today, and a refusal ends the session at once. It needs the refresh token grant at the provider
+  and a proxy that passes the new cookie on, see "Staying signed in" in the README. Without the setting nothing changes
+- Signing out revokes the refresh token at the provider
+
 ## [1.3.0] - 2026-12-24
 
 ### Changed

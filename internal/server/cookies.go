@@ -28,6 +28,8 @@ type session struct {
 	Issued  int64    `json:"i"`
 	Groups  []string `json:"g,omitempty"`
 	IDToken string   `json:"t,omitempty"`
+	Subject string   `json:"s,omitempty"`
+	Refresh string   `json:"r,omitempty"`
 }
 
 type pending struct {
@@ -79,20 +81,36 @@ func (s *Server) readSession(r *http.Request, req *request) (*session, bool) {
 		return nil, false
 	}
 	issued := time.Unix(sess.Issued, 0)
-	if sess.Email == "" || issued.After(s.now().Add(time.Minute)) || !s.now().Before(issued.Add(s.cfg.SessionFor(req.site))) {
+	if sess.Email == "" || issued.After(s.now().Add(time.Minute)) || !s.now().Before(issued.Add(s.lifetime(req, &sess))) {
 		return nil, false
 	}
 	return &sess, true
 }
 
-func (s *Server) writeSession(w http.ResponseWriter, req *request, sess *session) {
-	lifetime := s.cfg.SessionFor(req.site)
-	plain, _ := json.Marshal(sess)
-	if len(plain) > 2800 {
-		// A cookie over 4 KB is dropped by the browser; without the token only the provider logout is lost.
+// lifetime counts from the sign-in or the last renewal. The session of the host comes first, and only a session with a
+// refresh token gets the long one: without it nobody asks the provider again.
+func (s *Server) lifetime(req *request, sess *session) time.Duration {
+	if p := s.providers[sess.Method]; p != nil && p.cfg.Refresh != nil && sess.Refresh != "" && req.site.Session == 0 {
+		return p.cfg.Refresh.Session.D()
+	}
+	return s.cfg.SessionFor(req.site)
+}
+
+func (s *Server) writeSession(w http.ResponseWriter, req *request, sess session) {
+	// A cookie over 4 KB is dropped by the browser; without the ID token only the provider logout is lost.
+	if tooLarge(&sess) {
 		sess.IDToken = ""
 	}
-	s.store(w, sessionCookie, s.sessions, "session", req.host, sess, lifetime, http.SameSiteLaxMode)
+	if sess.Refresh != "" && tooLarge(&sess) {
+		s.log.Warn("the refresh token does not fit into the session cookie", "host", req.host, "method", sess.Method)
+		sess.Refresh = ""
+	}
+	s.store(w, sessionCookie, s.sessions, "session", req.host, &sess, s.lifetime(req, &sess), http.SameSiteLaxMode)
+}
+
+func tooLarge(sess *session) bool {
+	plain, _ := json.Marshal(sess)
+	return len(plain) > 2800
 }
 
 // permitted asks the configuration on every request: removing an address or a method locks out at once.
