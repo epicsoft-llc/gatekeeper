@@ -149,6 +149,7 @@ Pipeline: `.gitlab-ci.yml`
 | `release` | tag `X.Y.Z` | fails without a `CHANGELOG.md` entry for the tag; images `X.Y.Z`, `X.Y`, `X`, `latest` |
 | `uploadReadme` | branch `main` | `README.md` as the description on Docker Hub, its relative image paths as GitLab URLs - fails above 25,000 bytes |
 | `github-release` | tag `X.Y.Z` | the GitHub release from the `CHANGELOG.md` entry, once the push mirror has brought the tag |
+| `DEP:image`, `SEC:image` | default branch | warn about updates and known vulnerabilities in the published images, see [image-check](https://gitlab.com/epicsoft-networks/ci/-/blob/main/image-check/README.md) |
 
 Measure the README as `uploadReadme` does before a push:
 `sed 's#src="docs/#src="https://gitlab.com/epicsoft-networks/gatekeeper/-/raw/main/docs/#g' README.md | wc -c`.
